@@ -534,7 +534,7 @@ contains
   !> \details initialize grid from a netcdf file and a reference variable.
   !> \authors Sebastian Müller
   !> \date Mar 2024
-  subroutine grid_from_nc_file(this, path, var, read_mask, read_aux, tol, y_direction, data)
+  subroutine grid_from_nc_file(this, path, var, read_mask, read_aux, tol, y_direction, data, start, cnt)
     use mo_netcdf, only : NcDataset
     implicit none
     class(grid_t), intent(inout) :: this
@@ -544,10 +544,12 @@ contains
     logical, optional, intent(in) :: read_aux !< Whether to read auxilliar coordinates if possible (default: .true.)
     real(dp), optional, intent(in) :: tol !< tolerance for cell factor comparisson (default: 1.e-7)
     integer(i4), intent(in), optional :: y_direction !< y-axis direction (-1 (default) as present, 0 for top-down, 1 for bottom-up)
+    integer(i4), optional, intent(in) :: start(2) !< first (x,y) cell in file order, one-based
+    integer(i4), optional, intent(in) :: cnt(2)   !< local extent in cells, required with start
     type(data_t), intent(inout), optional :: data !< optional data container to read the variable data into
     type(NcDataset) :: nc
     nc = NcDataset(path, "r")
-    call this%from_nc_dataset(nc, var, read_mask, read_aux, tol, y_direction, data)
+    call this%from_nc_dataset(nc, var, read_mask, read_aux, tol, y_direction, data, start, cnt)
     call nc%close()
   end subroutine grid_from_nc_file
 
@@ -555,7 +557,7 @@ contains
   !> \details initialize grid from a netcdf dataset and a reference variable.
   !> \authors Sebastian Müller
   !> \date Mar 2024
-  subroutine grid_from_nc_dataset(this, nc, var, read_mask, read_aux, tol, y_direction, data)
+  subroutine grid_from_nc_dataset(this, nc, var, read_mask, read_aux, tol, y_direction, data, start, cnt)
     use mo_netcdf, only : NcDataset, NcVariable, NcDimension
     use mo_utils, only : is_close
     use mo_string_utils, only : splitString
@@ -567,6 +569,8 @@ contains
     logical, optional, intent(in) :: read_aux !< Whether to read auxilliar coordinates if possible (default: .true.)
     real(dp), optional, intent(in) :: tol !< tolerance for cell factor comparisson (default: 1.e-7)
     integer(i4), intent(in), optional :: y_direction !< y-axis direction (-1 (default) as present, 0 for top-down, 1 for bottom-up)
+    integer(i4), optional, intent(in) :: start(2) !< first (x,y) cell in file order, one-based
+    integer(i4), optional, intent(in) :: cnt(2)   !< local extent in cells, required with start
     type(data_t), intent(inout), optional :: data !< optional data container to read the variable data into
 
     type(NcVariable) :: ncvar, xvar, yvar
@@ -643,11 +647,21 @@ contains
     if (.not.is_close(cs_x, cs_y, rtol=0.0_dp, atol=tol_)) &
       call error_message("grid % from_netcdf: x and y axis have different cell sizes: ", trim(nc%fname), ":", var)
     ! LCOV_EXCL_STOP
+    ! Select in file order before any requested reversal of the local y axis.
+    if (present(start).neqv.present(cnt)) call error_message("grid: supply both start and cnt")
+    if (present(start)) then
+      if (any(start < 1) .or. any(cnt < 1) .or. any(start-1 > [this%nx,this%ny]-cnt)) &
+        call error_message("grid: spatial window outside file")
+      this%xllcorner = this%xllcorner + real(start(1)-1, dp) * cs_x
+      this%yllcorner = this%yllcorner + real(merge(start(2)-1, this%ny-cnt(2)-start(2)+1, y_inc), dp) * cs_y
+      this%nx = cnt(1)
+      this%ny = cnt(2)
+    end if
     this%cellsize = cs_x
 
     ! get mask from variable mask (assumed to be constant over time)
-    if (read_mask_) call mask_from_var(ncvar, this%mask, data, flip_y)
-    if (present(data) .and. .not.read_mask_) call data_from_var(ncvar, data, flip_y)
+    if (read_mask_) call mask_from_var(ncvar, this%mask, data, flip_y, start, cnt)
+    if (present(data) .and. .not.read_mask_) call data_from_var(ncvar, data, flip_y, start, cnt)
     call this%calculate_cell_ids()
     call this%calculate_cell_area()
 
@@ -677,7 +691,8 @@ contains
         call error_message( "grid % from_netcdf: could not find lat/lon auxilliar coordinates: ",  trim(nc%fname), &
           ":", var, " - ", trim(tmp_str))
       ! LCOV_EXCL_STOP
-      call this%aux_from_netcdf(nc, lat=trim(coords_str(size(coords_str)-1)), lon=trim(coords_str(size(coords_str))))
+      call this%aux_from_netcdf(nc, lat=trim(coords_str(size(coords_str)-1)), lon=trim(coords_str(size(coords_str))), &
+        start=start, cnt=cnt)
     end if
 
   end subroutine grid_from_nc_dataset
@@ -686,16 +701,17 @@ contains
   !> \details read auxilliar coordinates (lat, lon) from a netcdf file.
   !> \authors Sebastian Müller
   !> \date Mar 2024
-  subroutine grid_aux_from_nc_file(this, path, lat, lon)
+  subroutine grid_aux_from_nc_file(this, path, lat, lon, start, cnt)
     use mo_netcdf, only : NcDataset
     implicit none
     class(grid_t), intent(inout) :: this
     character(*), intent(in) :: path !< NetCDF file path
     character(*), intent(in) :: lat !< nc variable name for latitude
+    integer(i4), optional, intent(in) :: start(2), cnt(2) !< optional file window in (x,y) order
     character(*), intent(in) :: lon !< nc variable name for longitude
     type(NcDataset) :: nc
     nc = NcDataset(path, "r")
-    call this%aux_from_nc_dataset(nc, lat, lon)
+    call this%aux_from_nc_dataset(nc, lat, lon, start, cnt)
     call nc%close()
   end subroutine grid_aux_from_nc_file
 
@@ -703,13 +719,14 @@ contains
   !> \details read auxilliar coordinates (lat, lon) from a netcdf file.
   !> \authors Sebastian Müller
   !> \date Mar 2024
-  subroutine grid_aux_from_nc_dataset(this, nc, lat, lon)
+  subroutine grid_aux_from_nc_dataset(this, nc, lat, lon, start, cnt)
     use mo_netcdf, only : NcDataset, NcVariable
     use mo_utils, only : swap
     implicit none
     class(grid_t), intent(inout) :: this
     type(NcDataset), intent(in) :: nc !< NetCDF Dataset
     character(*), intent(in) :: lat !< nc variable name for latitude
+    integer(i4), optional, intent(in) :: start(2), cnt(2) !< optional file window in (x,y) order
     character(*), intent(in) :: lon !< nc variable name for longitude
 
     type(NcVariable) :: latvar, lonvar, latbvar, lonbvar
@@ -742,7 +759,8 @@ contains
     if (rnk /= 2) & ! LCOV_EXCL_LINE
       call error_message("grid % from_netcdf: auxilliar latitude coordinate is not 2 dimensional: ", trim(nc%fname), ":", lat_) ! LCOV_EXCL_LINE
 
-    call latvar%getData(dummy)
+    if (present(start).neqv.present(cnt)) call error_message("grid auxiliary coordinates: supply start and cnt")
+    call latvar%getData(dummy, start=start, cnt=cnt)
     y_inc = .true.
     if (size(dummy, dim=2)>1) y_inc = dummy(1,1) < dummy(1,2)
     if (size(dummy, dim=1) /= this%nx .or. size(dummy, dim=2) /= this%ny) & ! LCOV_EXCL_LINE
@@ -761,7 +779,7 @@ contains
     if (rnk /= 2) & ! LCOV_EXCL_LINE
       call error_message("grid % aux_from_netcdf: auxilliar longitude coordinate is not 2 dimensional: ", trim(nc%fname), ":", lon_) ! LCOV_EXCL_LINE
 
-    call lonvar%getData(dummy)
+    call lonvar%getData(dummy, start=start, cnt=cnt)
     if (size(dummy, dim=1) /= this%nx .or. size(dummy, dim=2) /= this%ny) & ! LCOV_EXCL_LINE
       call error_message("grid % from_netcdf: auxilliar longitude coordinate has wrong shape: ", trim(nc%fname), ":", lon_) ! LCOV_EXCL_LINE
     allocate(this%lon(this%nx, this%ny))
@@ -779,12 +797,20 @@ contains
       ! lat bounds (4, nx, ny)
       call latvar%getAttribute("bounds", name)
       latbvar = latvar%parent%getVariable(trim(name))
-      call latbvar%getData(latbnds)
+      if (present(start)) then
+        call latbvar%getData(latbnds, start=[1_i4,start], cnt=[4_i4,cnt])
+      else
+        call latbvar%getData(latbnds)
+      end if
       if (.not.y_inc) call flip(latbnds, iDim=3) ! easier to use increasing bounds for calculations
       ! lon bounds (4, nx, ny)
       call lonvar%getAttribute("bounds", name)
       lonbvar = lonvar%parent%getVariable(trim(name))
-      call lonbvar%getData(lonbnds)
+      if (present(start)) then
+        call lonbvar%getData(lonbnds, start=[1_i4,start], cnt=[4_i4,cnt])
+      else
+        call lonbvar%getData(lonbnds)
+      end if
       if (.not.y_inc) call flip(lonbnds, iDim=3) ! easier to use increasing bounds for calculations
 
       ! check if bounds need to be flipped (ACTUALLY UNEEDED IF CF CONFORMING)

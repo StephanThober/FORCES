@@ -43,6 +43,7 @@ option(FORCES_WITH_NETCDF "Building FORCES with NetCDF support." ON)
 option(FORCES_ENABLE_NATIVE "Enable host-native tuning for Release builds." OFF)
 option(FORCES_WITH_ISO_FORTRAN_ENV
   "Build the module with kind definitions of ISO_FORTRAN_ENV instead of ISO_C_BINDING." OFF)
+option(FORCES_WITH_ZARR "Enable Zarr v3 directory stores in mo_grid_io." OFF)
 option(FORCES_WITH_MPI "Build the module with MPI support." OFF)
 option(FORCES_WITH_OpenMP "Build the module with OpenMP support." OFF)
 cmake_dependent_option(FORCES_OpenMP_LINK_PUBLIC

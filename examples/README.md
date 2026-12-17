@@ -19,6 +19,7 @@ starting points for your own programs.
 | `04_utils` | Compare prefix sums and cumulative sums, convert variable-length strings to typed values, and read named columns from a CSV table. |
 | `05_points` | Read gauge coordinates, map the nearest gauge to grid cells, store station time series, and resample daily interval means to hourly values. |
 | `06_tdigest` | Query a weighted distribution and apply quantile mapping between model and reference samples for each grid cell. |
+| `07_zarr` | Write and read exclusive spatial windows, including the final partial time chunk. |
 <!-- [example-scopes] -->
 
 <!--!
@@ -57,6 +58,11 @@ starting points for your own programs.
 \ref examples/06_tdigest "examples/06_tdigest"
 
 \snippet{doc} doc/directories.dox example-tdigest
+
+\section examples_zarr Parallel Zarr I/O
+\ref examples/07_zarr "examples/07_zarr"
+
+\snippet{doc} doc/directories.dox example-zarr
 -->
 
 ## Build and run

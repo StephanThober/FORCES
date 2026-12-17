@@ -1,0 +1,45 @@
+module test_mo_zarr
+  use funit
+  use mo_grid, only: grid_t, top_down
+  use mo_grid_io, only: var, output_dataset, input_dataset
+  use mo_kind, only: dp, i4
+  use mo_datetime, only: datetime, timedelta
+  implicit none
+  private
+  public :: test_partial_block
+contains
+  @test
+  subroutine test_partial_block()
+    type(grid_t), target :: full, local
+    type(output_dataset) :: writer
+    type(input_dataset) :: reader
+    type(var) :: fields(1)
+    type(datetime) :: origin
+    real(dp) :: plane(5,3), packed(15)
+    real(dp), allocatable :: values(:,:,:)
+    integer(i4) :: t, i, clock
+    character(80) :: path
+
+    call system_clock(clock)
+    write(path,'("roundtrip-",i0,".zarr")') clock
+    call full%init(5,3,100._dp,200._dp,2._dp,y_direction=top_down)
+    call local%init(3,3,104._dp,200._dp,2._dp,y_direction=top_down)
+    origin = datetime("1984-08-01")
+    fields(1) = var(name="pre",dtype="f32",kind="dp",units="mm")
+    call writer%init(trim(path),full,fields,start_time=origin,records=3,chunks=[2,2,2])
+    do t=1,3
+      plane = reshape([(real(i+100*t,dp),i=1,15)],[5,3])
+      call full%pack_into(plane,packed)
+      call writer%update("pre",packed)
+      call writer%write(origin+timedelta(hours=t))
+    end do
+    call writer%close()
+    call reader%init(trim(path),fields,local,start=[3,1],cnt=[3,3])
+    call reader%read_chunk("pre",values,origin,origin+timedelta(hours=3))
+    @assertEqual([3,3,3],shape(values))
+    @assertEqual(plane(3:,:),values(:,:,3),tolerance=1.e-10_dp)
+    @assertEqual(plane(3:,:)-200._dp,values(:,:,1),tolerance=1.e-10_dp)
+    @assertEqual([0,1,2,3],reader%t_bounds)
+    call reader%close()
+  end subroutine
+end module test_mo_zarr

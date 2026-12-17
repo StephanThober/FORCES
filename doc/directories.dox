@@ -190,3 +190,13 @@ and require NetCDF support.
   writes to standard output.
 <!-- [example-tdigest] -->
 */
+
+/**
+\dir examples/07_zarr
+\brief Parallel Zarr grid windows.
+\par Examples
+<!-- [example-zarr] -->
+- \ref 07_zarr/01_parallel_windows.f90 "01_parallel_windows.f90" checks every value in
+  a shared directory store after reopening it. Build with MPI, NetCDF and Zarr.
+<!-- [example-zarr] -->
+*/

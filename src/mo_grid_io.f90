@@ -39,6 +39,13 @@
 !! FORCES is released under the LGPLv3+ license \license_note
 !> \ingroup f_io
 module mo_grid_io
+#ifdef FORCES_WITH_ZARR
+  use mo_zarr, only: zarr_field, zarr_dataset, is_zarr
+#ifdef MPI
+  use mpi_f08, only: MPI_Comm
+#endif
+  use mo_datetime, only: decode_cf_time_units, infer_time_timestep_from_bounds
+#endif
   use mo_forces_message, only: error_message, warn_message
 
   use mo_constants, only: nodata_dp, nodata_i1, nodata_i2, nodata_i4, nodata_i8
@@ -76,6 +83,9 @@ module mo_grid_io
 
   !> \brief netcdf output variable container for a 2D variable
   type, extends(var) :: output_variable
+#ifdef FORCES_WITH_ZARR
+    class(zarr_field), allocatable :: store !< Zarr directory handle, absent for NetCDF
+#endif
     type(NcVariable) :: nc                           !< nc variable which contains the variable
     type(netcdf_packing) :: packing                  !< effective CF packing metadata
     type(grid_t), pointer :: grid => null()          !< horizontal grid the data is defined on
@@ -112,6 +122,10 @@ module mo_grid_io
 
   !> \brief netcdf input variable container for a 2D variable
   type, extends(var) :: input_variable
+#ifdef FORCES_WITH_ZARR
+    class(zarr_field), allocatable :: store !< Zarr directory handle, absent for NetCDF
+#endif
+    integer(i4) :: xy_start(2) = 1_i4         !< first cell in file order, before flipping
     type(NcVariable) :: nc                     !< nc variable which contains the variable
     type(netcdf_packing) :: packing            !< discovered CF packing metadata
     type(grid_t), pointer :: grid => null()    !< horizontal grid the data is defined on
@@ -144,6 +158,9 @@ module mo_grid_io
   !! \par Examples
   !! - \ref 02_nc_output.f90 : \copybrief 02_nc_output.f90
   type output_dataset
+#ifdef FORCES_WITH_ZARR
+    class(zarr_dataset), allocatable :: store !< Zarr directory handle, absent for NetCDF
+#endif
     !> \name Grid and dataset
     !! @{
 
@@ -217,6 +234,9 @@ module mo_grid_io
   !> \brief netcdf input dataset handler for gridded data
   !> \details Input dataset handler for static and temporal data.
   type input_dataset
+#ifdef FORCES_WITH_ZARR
+    class(zarr_dataset), allocatable :: store !< Zarr directory handle, absent for NetCDF
+#endif
     !> \name Grid and dataset
     !! @{
 
@@ -540,6 +560,12 @@ contains
         call warn_message("output_variable: variable dtype and array kind will result in conversion: ",  self%name, &
           ", dtype: ", self%dtype, ", kind:", self%kind)
     end if
+    call allocate_accumulator(self)
+  end subroutine out_var_init
+
+  !> rief Both formats aggregate packed cells at the requested precision.
+  subroutine allocate_accumulator(self)
+    class(output_variable), intent(inout) :: self
     select case(self%kind)
       case("sp")
         if (self%layered) then
@@ -580,7 +606,7 @@ contains
       case default
         call error_message("output_variable: unsupported kind: ", self%name, ": ", self%kind)
     end select
-  end subroutine out_var_init
+  end subroutine allocate_accumulator
 
   !> \brief Update output_variable (non-layered)
   subroutine out_var_update_sp(self, data)
@@ -886,7 +912,15 @@ contains
             if (self%packing%enabled) then
               call write_cf_packed(self%packing, self%nc, scratch%data_sp, start=start, cnt=cnt)
             else
-              call self%nc%setData(scratch%data_sp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+              if (allocated(self%store)) then
+                call self%store%put(scratch%data_sp,start)
+              else
+#endif
+                call self%nc%setData(scratch%data_sp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+              end if
+#endif
             end if
           end do
           self%data_layered_sp = 0.0_sp
@@ -896,7 +930,15 @@ contains
           if (self%packing%enabled) then
             call write_cf_packed(self%packing, self%nc, scratch%data_sp, start=start, cnt=cnt)
           else
-            call self%nc%setData(scratch%data_sp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+            if (allocated(self%store)) then
+              call self%store%put(scratch%data_sp,start)
+            else
+#endif
+              call self%nc%setData(scratch%data_sp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+            end if
+#endif
           end if
           self%data_sp = 0.0_sp
         end if
@@ -910,7 +952,15 @@ contains
             if (self%packing%enabled) then
               call write_cf_packed(self%packing, self%nc, scratch%data_dp, start=start, cnt=cnt)
             else
-              call self%nc%setData(scratch%data_dp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+              if (allocated(self%store)) then
+                call self%store%put(scratch%data_dp,start)
+              else
+#endif
+                call self%nc%setData(scratch%data_dp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+              end if
+#endif
             end if
           end do
           self%data_layered_dp = 0.0_dp
@@ -920,7 +970,15 @@ contains
           if (self%packing%enabled) then
             call write_cf_packed(self%packing, self%nc, scratch%data_dp, start=start, cnt=cnt)
           else
-            call self%nc%setData(scratch%data_dp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+            if (allocated(self%store)) then
+              call self%store%put(scratch%data_dp,start)
+            else
+#endif
+              call self%nc%setData(scratch%data_dp, start=start, cnt=cnt)
+#ifdef FORCES_WITH_ZARR
+            end if
+#endif
           end if
           self%data_dp = 0.0_dp
         end if
@@ -995,8 +1053,9 @@ contains
   end subroutine out_var_write
 
   !> \brief initialize input_variable
-  subroutine in_var_init(self, meta, nc, grid)
+  subroutine in_var_init(self, meta, nc, grid, start, cnt)
     implicit none
+    integer(i4), optional, intent(in) :: start(2), cnt(2) !< one-based file origin and size (x,y)
     class(input_variable), intent(inout) :: self
     type(var), intent(in) :: meta !< variable definition
     type(NcDataset), intent(in) :: nc !< NcDataset to write
@@ -1018,6 +1077,15 @@ contains
       call error_message("input_variable: given variable has too many dimensions: ", trim(nc%fname), ":", self%name)
     nx = dims(1)%getLength()
     ny = dims(2)%getLength()
+    self%xy_start = 1_i4
+    if (present(start).neqv.present(cnt)) call error_message("input_variable: supply both start and cnt")
+    if (present(start)) then
+      if (any(start < 1) .or. any(cnt < 1) .or. any(start-1 > [nx,ny]-cnt)) &
+        call error_message("input_variable: spatial window outside ", self%name)
+      self%xy_start = start
+      nx = cnt(1)
+      ny = cnt(2)
+    end if
     if (nx /= grid%nx .or. ny /= grid%ny) &
       call error_message("input_variable: variable not matching grid: ", self%name)
 
@@ -1129,9 +1197,16 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     if (.not.self%static) start(3) = t_index
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       call read_cf_packed(self%packing, self%nc, data, start=start, cnt=cnt)
     else
@@ -1158,6 +1233,7 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1189,9 +1265,16 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     if (.not.self%static) start(3) = t_index
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       call read_cf_packed(self%packing, self%nc, data, start=start, cnt=cnt)
     else
@@ -1218,6 +1301,7 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1250,9 +1334,16 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     if (.not.self%static) start(3) = t_index
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(unpacked_dp(size(data, 1), size(data, 2)))
       call read_cf_packed(self%packing, self%nc, unpacked_dp, start=start, cnt=cnt)
@@ -1285,6 +1376,7 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1322,9 +1414,16 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     if (.not.self%static) start(3) = t_index
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(unpacked_dp(size(data, 1), size(data, 2)))
       call read_cf_packed(self%packing, self%nc, unpacked_dp, start=start, cnt=cnt)
@@ -1357,6 +1456,7 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1394,9 +1494,16 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     if (.not.self%static) start(3) = t_index
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(unpacked_dp(size(data, 1), size(data, 2)))
       call read_cf_packed(self%packing, self%nc, unpacked_dp, start=start, cnt=cnt)
@@ -1429,6 +1536,7 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1466,9 +1574,16 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     if (.not.self%static) start(3) = t_index
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(unpacked_dp(size(data, 1), size(data, 2)))
       call read_cf_packed(self%packing, self%nc, unpacked_dp, start=start, cnt=cnt)
@@ -1501,6 +1616,7 @@ contains
     end if
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1534,10 +1650,18 @@ contains
       call error_message("input%read_chunk: layered variable requires layered chunk read: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     start(3) = t_index
     cnt(3) = t_size
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      allocate(data(cnt(1),cnt(2),cnt(3)))
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(data(cnt(1), cnt(2), cnt(3)))
       call read_cf_packed(self%packing, self%nc, data, start=start, cnt=cnt)
@@ -1564,6 +1688,7 @@ contains
       call error_message("input%read_chunk_layered: layered variable without layers: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1594,10 +1719,18 @@ contains
       call error_message("input%read_chunk: layered variable requires layered chunk read: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     start(3) = t_index
     cnt(3) = t_size
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      allocate(data(cnt(1),cnt(2),cnt(3)))
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(data(cnt(1), cnt(2), cnt(3)))
       call read_cf_packed(self%packing, self%nc, data, start=start, cnt=cnt)
@@ -1624,6 +1757,7 @@ contains
       call error_message("input%read_chunk_layered: layered variable without layers: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1655,10 +1789,18 @@ contains
       call error_message("input%read_chunk: layered variable requires layered chunk read: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     start(3) = t_index
     cnt(3) = t_size
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      allocate(data(cnt(1),cnt(2),cnt(3)))
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(data(cnt(1), cnt(2), cnt(3)))
       allocate(unpacked_dp(cnt(1), cnt(2), cnt(3)))
@@ -1691,6 +1833,7 @@ contains
       call error_message("input%read_chunk_layered: layered variable without layers: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1727,10 +1870,18 @@ contains
       call error_message("input%read_chunk: layered variable requires layered chunk read: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     start(3) = t_index
     cnt(3) = t_size
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      allocate(data(cnt(1),cnt(2),cnt(3)))
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(data(cnt(1), cnt(2), cnt(3)))
       allocate(unpacked_dp(cnt(1), cnt(2), cnt(3)))
@@ -1763,6 +1914,7 @@ contains
       call error_message("input%read_chunk_layered: layered variable without layers: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1799,10 +1951,18 @@ contains
       call error_message("input%read_chunk: layered variable requires layered chunk read: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     start(3) = t_index
     cnt(3) = t_size
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      allocate(data(cnt(1),cnt(2),cnt(3)))
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(data(cnt(1), cnt(2), cnt(3)))
       allocate(unpacked_dp(cnt(1), cnt(2), cnt(3)))
@@ -1835,6 +1995,7 @@ contains
       call error_message("input%read_chunk_layered: layered variable without layers: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1871,10 +2032,18 @@ contains
       call error_message("input%read_chunk: layered variable requires layered chunk read: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     start(3) = t_index
     cnt(3) = t_size
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      allocate(data(cnt(1),cnt(2),cnt(3)))
+      call self%store%read(data,start,cnt)
+      return
+    end if
+#endif
     if (self%packing%enabled) then
       allocate(data(cnt(1), cnt(2), cnt(3)))
       allocate(unpacked_dp(cnt(1), cnt(2), cnt(3)))
@@ -1907,6 +2076,7 @@ contains
       call error_message("input%read_chunk_layered: layered variable without layers: ", self%name)
     allocate(start(self%rank), source=1_i4)
     allocate(cnt(self%rank), source=1_i4)
+    start(:2) = self%xy_start
     cnt(1) = self%grid%nx
     cnt(2) = self%grid%ny
     cnt(3) = self%nlayers
@@ -1934,8 +2104,20 @@ contains
   !> \authors Sebastian Müller
   !> \date Apr 2013
   subroutine output_init(self, path, grid, vars, start_time, ref_time, delta, timestamp, deflate_level, grid_double_precision, &
-                         layer, layer_vertices, positive_up, cache_size, static_contiguous)
+                         layer, layer_vertices, positive_up, cache_size, static_contiguous, &
+                         records, start, extent, chunks, parallel, &
+#if defined(MPI) && defined(FORCES_WITH_ZARR)
+                         comm, &
+#endif
+                         compression)
     implicit none
+#if defined(MPI) && defined(FORCES_WITH_ZARR)
+    type(MPI_Comm), optional, intent(in) :: comm !< domain communicator, defaults to world
+#endif
+    character(*), optional, intent(in) :: compression !< Zarr codec, default zstd
+    integer(i4), optional, intent(in) :: records !< total number of time steps in a Zarr output
+    integer(i4), optional, intent(in) :: start(2), extent(2), chunks(3) !< first cell, global x,y size and x,y,time chunk shape
+    logical, optional, intent(in) :: parallel !< collective creation by participating MPI ranks
     class(output_dataset), intent(inout) :: self
     character(*), intent(in) :: path !< path to the file
     type(grid_t), pointer, intent(in) :: grid !< grid definition for this output file
@@ -1960,8 +2142,11 @@ contains
     integer(i4) :: i, nd, idx
 
     self%path = trim(path)
-    self%nc = NcDataset(self%path, "w")
-    call self%nc%setFill(NF90_NOFILL)
+#ifndef FORCES_WITH_ZARR
+    if (len(self%path) >= 5) then
+      if (self%path(len(self%path)-4:) == ".zarr") call error_message("Zarr requires FORCES_WITH_ZARR")
+    end if
+#endif
     self%grid => grid
     self%counter = 0_i4
     self%nlayers = 0_i4
@@ -1997,11 +2182,6 @@ contains
 
     double_precision_ = optval(grid_double_precision, .true.)
 
-    ! write grid specification to file
-    call self%grid%to_netcdf(self%nc, double_precision=double_precision_)
-
-    if (self%has_layer) call self%define_z_axis(double_precision_)
-
     self%nvars = size(vars)
     if (.not.self%has_layer) then
       do i = 1_i4, self%nvars
@@ -2024,6 +2204,42 @@ contains
       if (present(ref_time)) self%ref_time = ref_time
       self%delta = delta_from_string(units_dt)
       units = units_dt // " since " // self%ref_time%str()
+    end if
+#ifdef FORCES_WITH_ZARR
+    if (is_zarr(path)) then
+      if (self%static .or. .not.present(records)) call error_message("Zarr requires temporal variables and records")
+      allocate(self%store, self%vars(self%nvars))
+      call self%store%create(path,grid,vars,units,records,start,extent,chunks,layer,layer_vertices, &
+        self%positive_up,optval(parallel,.false.), &
+#ifdef MPI
+        comm, &
+#endif
+        compression)
+      call self%store%publish(path,grid)
+      do i=1,self%nvars
+        associate (field => self%vars(i))
+          field%var = vars(i)
+          field%grid => grid
+          field%nlayers = merge(self%nlayers,0_i4,field%layered)
+          field%rank = merge(4,3,field%layered)
+          ! Keep the file axis but accept the existing singleton-layer update path.
+          if (field%nlayers == 1) field%layered = .false.
+          if (.not.allocated(field%kind)) field%kind = "dp"
+          if (field%kind /= "sp" .and. field%kind /= "dp") call error_message("Zarr requires real variables")
+          allocate(field%store)
+          call field%store%open(self%store,field%name,grid,field%nlayers,.true.)
+          call allocate_accumulator(field)
+        end associate
+      end do
+      return
+    end if
+#endif
+    if (optval(parallel,.false.)) call error_message("Parallel output requires a .zarr path and FORCES_WITH_ZARR")
+    self%nc = NcDataset(self%path, "w")
+    call self%nc%setFill(NF90_NOFILL)
+    call self%grid%to_netcdf(self%nc, double_precision=double_precision_)
+    if (self%has_layer) call self%define_z_axis(double_precision_)
+    if (.not.self%static) then
       t_dim = self%nc%setDimension("time", 0)
       b_dim = self%nc%getDimension("bnds") ! added with grid
       t_var = self%nc%setVariable("time", "i32", [t_dim])
@@ -2377,11 +2593,19 @@ contains
         call error_message("output: no time was given: ", self%path)
       call time_values(self%ref_time, self%previous_time, current_time, self%delta, self%timestamp, &
                        t_start, t_end, t_stamp) ! intent(out)
+#ifdef FORCES_WITH_ZARR
+      if (allocated(self%store)) then
+        call self%store%stamp(self%counter,t_stamp,t_start,t_end)
+      else
+#endif
       t_var = self%nc%getVariable("time")
       call t_var%setData(t_stamp, [self%counter])
       t_var = self%nc%getVariable("time_bnds")
       call t_var%setData(t_start, [1, self%counter])
       call t_var%setData(t_end, [2, self%counter])
+#ifdef FORCES_WITH_ZARR
+      end if
+#endif
       self%previous_time = current_time
     end if
     ! write all variables
@@ -2427,7 +2651,16 @@ contains
       if (self%vars(i)%counter > 0_i4) &
         call warn_message("output%close: unwritten buffered data for variable: ", self%vars(i)%name)
     end do
-    call self%nc%close()
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      call self%store%finish(self%counter)
+      deallocate(self%store)
+    else
+#endif
+      call self%nc%close()
+#ifdef FORCES_WITH_ZARR
+    end if
+#endif
     deallocate(self%vars)
     if (allocated(self%scratch%data_sp)) deallocate(self%scratch%data_sp)
     if (allocated(self%scratch%data_dp)) deallocate(self%scratch%data_dp)
@@ -2441,8 +2674,9 @@ contains
 
   !> \brief Initialize input_dataset
   !> \details Create and initialize the input file handler.
-  subroutine input_init(self, path, vars, grid, timestamp, grid_init_var, tol)
+  subroutine input_init(self, path, vars, grid, timestamp, grid_init_var, tol, start, cnt)
     implicit none
+    integer(i4), optional, intent(in) :: start(2), cnt(2) !< one-based file origin and size (x,y)
     class(input_dataset), intent(inout) :: self
     character(*), intent(in) :: path !< path to the file
     type(grid_t), intent(in), pointer :: grid !< grid definition to check against
@@ -2456,12 +2690,18 @@ contains
     type(NcVariable) :: t_var
     integer(i4) :: i
     logical :: y_inc
+#ifdef FORCES_WITH_ZARR
+    integer(i4), allocatable :: bounds(:,:)
+#endif
 
     self%path = trim(path)
-    self%nc = NcDataset(self%path, "r")
+#ifndef FORCES_WITH_ZARR
+    if (len(self%path) >= 5) then
+      if (self%path(len(self%path)-4:) == ".zarr") call error_message("Zarr requires FORCES_WITH_ZARR")
+    end if
+#endif
     self%grid => grid
     self%nlayers = 0_i4
-    if (present(grid_init_var)) call self%grid%from_netcdf(self%nc, grid_init_var, tol=tol)
     self%nvars = size(vars)
     if (self%nvars == 0_i4) &
       call error_message("input_dataset: no variables selected")
@@ -2474,8 +2714,37 @@ contains
     allocate(self%vars(self%nvars))
     self%static = .true.
     self%timestep = no_time
+#ifdef FORCES_WITH_ZARR
+    if (is_zarr(path)) then
+      allocate(self%store)
+      call self%store%open(path,grid,present(grid_init_var),self%t_values,bounds,self%time_units,start,cnt)
+      call decode_cf_time_units(self%time_units,self%delta,self%ref_time)
+      self%timestep = infer_time_timestep_from_bounds(bounds,self%delta,self%ref_time)
+      self%t_bounds = [bounds(1,1),bounds(2,:)]
+      self%start_time = self%ref_time + self%t_bounds(1)*self%delta
+      self%times = [(self%ref_time + self%t_values(i)*self%delta,i=1,size(self%t_values))]
+      self%delta_sec = self%delta%total_seconds()
+      self%ref_ord_sec = int(self%ref_time%date_to_ordinal(),i8)*86400_i8 + int(self%ref_time%day_second(),i8)
+      self%static = .false.
+      self%flip_y = .false.
+      do i=1,self%nvars
+        associate (field => self%vars(i))
+          field%var = vars(i)
+          if (field%static .or. field%layered) call error_message("Zarr input requires temporal x,y fields")
+          field%grid => grid
+          field%rank = 3
+          if (present(start)) field%xy_start = start
+          allocate(field%store)
+          call field%store%open(self%store,field%name,grid,0_i4,.false.)
+        end associate
+      end do
+      return
+    end if
+#endif
+    self%nc = NcDataset(self%path, "r")
+    if (present(grid_init_var)) call self%grid%from_netcdf(self%nc, grid_init_var, tol=tol, start=start, cnt=cnt)
     do i = 1_i4, self%nvars
-      call self%vars(i)%init(vars(i), self%nc, self%grid)
+      call self%vars(i)%init(vars(i), self%nc, self%grid, start, cnt)
       if (self%vars(i)%layered .and. .not.self%has_layer) call self%define_layers(self%vars(i))
       if (.not.self%vars(i)%static .and. self%static) then
         self%static = .false.
@@ -4856,7 +5125,15 @@ contains
   subroutine input_close(self)
     implicit none
     class(input_dataset) :: self
-    call self%nc%close()
+#ifdef FORCES_WITH_ZARR
+    if (allocated(self%store)) then
+      deallocate(self%store)
+    else
+#endif
+      call self%nc%close()
+#ifdef FORCES_WITH_ZARR
+    end if
+#endif
     deallocate(self%vars)
     if (allocated(self%times)) deallocate(self%times)
     if (allocated(self%t_values)) deallocate(self%t_values)

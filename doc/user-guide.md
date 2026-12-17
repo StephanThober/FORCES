@@ -205,3 +205,53 @@ Scientific output, optimization history/restart files and logger failure
 fallback output retain their dedicated I/O paths.
 Migrated legacy fatal diagnostics terminate with status 1, including cases
 that previously used a character or bare STOP and could report success.
+
+## Spatial windows and Zarr v3
+
+`grid_t%from_netcdf` and `input_dataset%init` accept `start=[ix,iy]` and
+`cnt=[nx,ny]`. Supply both or omit both. Indices start at one in **file order**.
+A descending y axis starts in the north. Mask selection, auxiliary coordinates,
+cell areas, packing and layered reads refer to the same rectangle. One-dimensional
+coordinate axes are metadata and may be read in full.
+
+Build the standalone example from the repository root with a Fortran 2018
+compiler and the MPI Fortran module. The output path must be new.
+
+```sh
+cmake -S . -B build-zarr -DFORCES_WITH_ZARR=ON -DFORCES_WITH_MPI=ON \
+  -DFORCES_WITH_OpenMP=ON -DFORCES_EXE=examples/07_zarr/01_parallel_windows.f90
+cmake --build build-zarr --parallel 4
+OMP_NUM_THREADS=1 mpiexec -n 4 build-zarr/main windows.zarr zstd 32 24
+python examples/07_zarr/benchmark.py build-zarr/main measurements.json
+```
+
+The example writes 25 synthetic fields and verifies their global indices after
+reopening the store. Its last time chunk contains one record. The benchmark
+checks lossless roundtrips for NetCDF and four Zarr compression choices at
+1, 2, 4, 8 and 10 threads. It uses a fresh directory per thread count and
+one warm-up plus five timed runs per case. Reads use the warm filesystem cache.
+
+`FORCES_WITH_ZARR` defaults to off and requires NetCDF. CMake fetches
+zarr-fortran 0.2.0, json-fortran 10.2.0 with 64-bit integers and zip-fortran
+0.8.0. Offline builds can set `FETCHCONTENT_SOURCE_DIR_ZARR_FORTRAN`,
+`FETCHCONTENT_SOURCE_DIR_JSON_FORTRAN` and `FETCHCONTENT_SOURCE_DIR_ZIP_FORTRAN`
+to local source trees. MPI is optional for serial Zarr use.
+
+Use `.zarr` for unsharded local v3 directory stores. Fortran sees
+`(x,y[,z],time)` and Python sees the reverse order. Forcing fields are
+unpacked float32 or float64. Provide regular projected x and y axes in metres,
+integer CF time and contiguous `time_bnds`. Grid initialization from a store
+requires an int32 `mask(y,x)`, with zero for inactive cells. An existing grid
+can instead be passed directly. Zarr selections must follow spatial chunk
+boundaries except at the outer edge.
+
+For output, pass `records`, the total number of writes, and optionally
+`chunks=[nx,ny,nt]` and `compression` (`none`, `gzip`, `zstd` or `lz4`).
+The default is Zstd with 32 by 32 cells and up to 24 time records.
+For MPI set `parallel=.true.`, `start`, global `extent` and the optional
+domain `comm` on every rank. Each rank supplies one complete rectangle.
+All ranks call init, write and close in the same order. Only rank zero
+creates metadata and writes the shared time axis. Each variable owns a local
+double-precision block, so plan for eight bytes per cell, layer and buffered
+record in addition to the model arrays. Closing early is an error. A failed
+job can leave an incomplete store. Use a fresh path for a retry.

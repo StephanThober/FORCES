@@ -5,9 +5,38 @@ module test_mo_grid_io
   private
 
   public :: test_output, test_output_cache, test_output_cache_static_contiguous, test_single_month_input
-  public :: test_cf_packing_roundtrip
+  public :: test_cf_packing_roundtrip, test_spatial_window
 
 contains
+
+  @test
+  subroutine test_spatial_window()
+    use mo_grid, only: grid_t, top_down, bottom_up
+    use mo_grid_io, only: input_dataset, output_dataset, var
+    use mo_kind, only: dp, i4
+    type(grid_t), target :: full, local
+    type(input_dataset) :: reader
+    type(output_dataset) :: writer
+    type(var) :: fields(1)
+    integer(i4) :: direction, i
+    real(dp) :: plane(6,5), packed(30), result(3,2)
+    fields(1) = var(name="dem",kind="dp",static=.true.)
+    plane = reshape([(real(i,dp),i=1,30)],[6,5])
+    do direction=top_down,bottom_up
+      call full%init(6,5,10._dp,20._dp,2._dp,y_direction=direction)
+      call full%pack_into(plane,packed)
+      call writer%init("window.nc",full,fields)
+      call writer%update("dem",packed)
+      call writer%write_static()
+      call writer%close()
+      call reader%init("window.nc",fields,local,grid_init_var="dem",start=[2,2],cnt=[3,2])
+      call reader%read("dem",result)
+      @assertEqual(plane(2:4,2:3),result,tolerance=1.e-12_dp)
+      @assertEqual(12._dp,local%xllcorner,tolerance=1.e-12_dp)
+      @assertEqual(merge(24._dp,22._dp,direction==top_down),local%yllcorner,tolerance=1.e-12_dp)
+      call reader%close()
+    end do
+  end subroutine test_spatial_window
 
   @test
   subroutine test_output()

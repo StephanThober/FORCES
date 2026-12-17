@@ -701,7 +701,7 @@ contains
   !> \brief Create a mask from a NetCDF variable.
   !> \details Non-missing values become `.true.` and missing values become `.false.`.
   !! Supports 2D data and reads only the first layer of higher dimensions.
-  subroutine mask_from_var(var, mask, data, flip_y)
+  subroutine mask_from_var(var, mask, data, flip_y, xy_start, xy_count)
     use mo_netcdf, only : NcVariable
     use mo_utils, only : ne
     use ieee_arithmetic, only : ieee_is_nan
@@ -709,6 +709,7 @@ contains
     type(NcVariable), intent(in) :: var                               !< NetCDF variable to read.
     logical, dimension(:, :), allocatable, intent(out) :: mask        !< Derived mask.
     type(data_t), intent(inout), optional :: data                     !< Optional container receiving the raw variable data.
+    integer(i4), optional, intent(in) :: xy_start(2), xy_count(2) !< first file cell (one-based) and extent
     logical, intent(in), optional :: flip_y                           !< Whether to flip the y dimension after reading.
     integer(i1), dimension(:, :), allocatable :: data_i1
     integer(i1) :: fv_i1
@@ -733,6 +734,8 @@ contains
     allocate(start(size(shp)), source=1_i4)
     allocate(cnt(size(shp)), source=1_i4)
     cnt(:2) = shp(:2)
+    if (present(xy_start)) start(:2) = xy_start
+    if (present(xy_count)) cnt(:2) = xy_count
     dtype = trim(var%getDtype())
 
     if (present(data)) then
@@ -846,11 +849,12 @@ contains
   end subroutine mask_from_var
 
   !> \brief Read data from a NetCDF variable into a generic data container.
-  subroutine data_from_var(var, data, flip_y)
+  subroutine data_from_var(var, data, flip_y, xy_start, xy_count)
     use mo_netcdf, only : NcVariable
     implicit none
     type(NcVariable), intent(in) :: var    !< NetCDF variable to read.
     type(data_t), intent(inout) :: data    !< Target generic data container.
+    integer(i4), optional, intent(in) :: xy_start(2), xy_count(2) !< first file cell (one-based) and extent
     logical, intent(in), optional :: flip_y !< Whether to flip the y dimension after reading.
     integer(i4), dimension(:), allocatable :: shp, start, cnt
     character(:), allocatable :: name
@@ -861,6 +865,8 @@ contains
     allocate(start(size(shp)), source=1_i4)
     allocate(cnt(size(shp)), source=1_i4)
     cnt(:2) = shp(:2)
+    if (present(xy_start)) start(:2) = xy_start
+    if (present(xy_count)) cnt(:2) = xy_count
     if (.not. allocated(data%dtype)) data%dtype = trim(var%getDtype())
     call data%deallocate()
 

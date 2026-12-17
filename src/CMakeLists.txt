@@ -73,6 +73,17 @@ else()
   message(STATUS "FORCES: use portable Release tuning")
 endif()
 
+# Only the grid I/O template has conditional Zarr bindings. Apply the same
+# preprocessing to the checked-in fallback when fypp is unavailable.
+foreach(source IN LISTS sources fyppOutFiles)
+  if(source MATCHES "mo_grid_io[.]f90$")
+    set_source_files_properties(${source} PROPERTIES Fortran_PREPROCESS ON)
+  endif()
+endforeach()
+if(NOT FORCES_WITH_ZARR)
+  list(FILTER sources EXCLUDE REGEX "mo_zarr[.]F90$")
+endif()
+
 # create library
 add_library(${LIB_NAME} ${sources} ${fyppOutFiles})
 target_sources(${LIB_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mo_os_backend.c)
@@ -136,6 +147,15 @@ if (FORCES_WITH_OpenMP)
     message(STATUS "FORCES: use OpenMP privately")
     target_link_libraries(${LIB_NAME} PRIVATE project_openmp)
   endif()
+endif()
+
+if(FORCES_WITH_ZARR)
+  if(NOT FORCES_WITH_NETCDF)
+    message(FATAL_ERROR "FORCES_WITH_ZARR requires FORCES_WITH_NETCDF for mo_grid_io")
+  endif()
+  include(${FORCES_CMAKE_MODULE_PATH}/zarr.cmake)
+  target_link_libraries(${LIB_NAME} PRIVATE forces_zarr_fortran)
+  target_compile_definitions(${LIB_NAME} PRIVATE FORCES_WITH_ZARR)
 endif()
 
 # log settings
